@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://imranyaseen1122.github.io/ronaq-chat/sitemap.xml
+Sitemap: https://ronaq-deals.vercel.app/chat-app/sitemap.xml

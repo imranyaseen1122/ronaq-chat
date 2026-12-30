@@ -687,7 +687,7 @@ function renderList(){
     if(!items.length)html+='<div class="empty">No status yet.<br>You see status only from people you saved.</div>';
     html+=items.map(s=>
       '<button class="row" data-status="'+esc(s.id)+'"><span class="ring'+(s.admin?" admin":"")+'">'+avatarHTML(s.name,s.photo)+"</span>"+
-      '<span class="grow"><span class="name">'+esc(s.name)+(s.mine?" (you)":"")+(s.admin?" ⭐":"")+'</span>'+
+      '<span class="grow"><span class="name">'+esc(s.name)+(s.mine?" (you)":"")+'</span>'+
       '<span class="prev" style="display:block">'+esc(ago(s.createdAt))+(s.mine&&s.viewers!=null?" · "+esc(s.viewers)+" views":"")+"</span></span></button>").join("");
     wrap.innerHTML=html;
     $("#myStatusRow").onclick=openStatusPost;
@@ -935,7 +935,7 @@ function openStatusPost(){
 }
 async function viewStatus(s){
   openSheet('<div style="display:flex;gap:11px;align-items:center">'+avatarHTML(s.name,s.photo)+
-    '<span><b>'+esc(s.name)+(s.admin?" ⭐":"")+'</b><br><small style="color:#667781">'+esc(ago(s.createdAt))+
+    '<span><b>'+esc(s.name)+'</b><br><small style="color:#667781">'+esc(ago(s.createdAt))+
     (s.mine&&s.viewers!=null?" · "+esc(s.viewers)+" views":"")+"</small></span></div>"+
     (s.image?'<img class="statusImg" alt="Status photo" src="'+esc(s.image)+'">':"")+
     (s.text?'<p style="font-size:18px;line-height:1.5;margin:14px 0">'+esc(s.text)+"</p>":"")+
