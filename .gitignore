@@ -5,3 +5,5 @@ node_modules/
 .test/
 android.keystore
 *.keystore
+android/manual-build/deps/
+android/manual-build/out/
