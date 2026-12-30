@@ -164,6 +164,21 @@ header.bar .title{font-size:20px;font-weight:700;flex:1}
       </div>
     </div>
 
+    <div id="linkSection">
+      <div class="divider">or</div>
+      <button type="button" class="btn alt" id="linkStartBtn">Link with phone number instead</button>
+      <div id="linkPanel" class="hidden">
+        <p class="qrstatus">Write your mobile number. You will get an 8-letter code. Type that code in the mobile app: <b>Profile &gt; Linked devices &gt; Link with phone number</b>.</p>
+        <label for="linkPhone">Mobile number</label>
+        <input id="linkPhone" type="tel" autocomplete="tel" placeholder="03xx xxxxxxx">
+        <button type="button" class="btn" id="linkGetCodeBtn">Get code</button>
+        <p class="qrstatus" id="linkCode" style="font-size:30px;font-weight:700;letter-spacing:3px;text-align:center"></p>
+        <p class="qrstatus" id="linkCountdown"></p>
+        <p class="qrstatus" id="linkStatus"></p>
+        <p class="securitynote">Only type this code in your own mobile app. Never share this code with anyone.</p>
+      </div>
+    </div>
+
     <form id="signupForm" class="hidden">
       <label for="suName">Your name</label>
       <input id="suName" type="text" autocomplete="name" required maxlength="60">
@@ -486,15 +501,60 @@ async function startQrLogin(){
 $("#qrStartBtn").onclick=startQrLogin;
 $("#qrRefreshBtn").onclick=startQrLogin;
 
+/* ---------- Link with phone number (8-character code) ---------- */
+let linkPollTimer=null,linkCountdownTimer=null,linkSession=0;
+function stopLinkLogin(){linkSession++;clearInterval(linkPollTimer);linkPollTimer=null;clearInterval(linkCountdownTimer);linkCountdownTimer=null;}
+$("#linkStartBtn").onclick=()=>{$("#linkPanel").classList.toggle("hidden");};
+$("#linkGetCodeBtn").onclick=async()=>{
+  const session=++linkSession;
+  clearInterval(linkPollTimer);clearInterval(linkCountdownTimer);
+  authErr("");$("#linkCode").textContent="";$("#linkStatus").textContent="Making code…";
+  let d;
+  try{
+    d=await api("/api/chat/link/start",{method:"POST",body:{phone:$("#linkPhone").value.trim()}});
+    if(session!==linkSession)return;
+  }catch(err){if(session===linkSession){$("#linkStatus").textContent=err.message;authErr(err.message);}return;}
+  $("#linkCode").textContent=d.code;
+  $("#linkStatus").textContent="Type this code in your mobile app. Waiting…";
+  const expiresMs=parseExpiry(d.expiresAt);
+  if(expiresMs){
+    const tick=()=>{if(session!==linkSession)return;const left=Math.ceil((expiresMs-Date.now())/1000);
+      if(left<=0){stopLinkLogin();$("#linkCountdown").textContent="";$("#linkStatus").textContent="This code has expired. Tap Get code again.";return;}
+      $("#linkCountdown").textContent="Code ends in "+Math.floor(left/60)+":"+String(left%60).padStart(2,"0");};
+    tick();linkCountdownTimer=setInterval(tick,1000);
+  }
+  let polling=false;
+  const poll=async()=>{
+    if(session!==linkSession||polling)return;polling=true;
+    try{
+      const r=await api("/api/chat/link/poll?linkId="+encodeURIComponent(d.linkId)+"&pollSecret="+encodeURIComponent(d.pollSecret));
+      if(session!==linkSession)return;
+      if(r.status==="approved"&&r.token){
+        stopLinkLogin();
+        token=r.token;localStorage.setItem("rc_token",token);
+        me=r.user||null;
+        if(!me){try{const m=await api("/api/chat/me");me=m.user||null;}catch(e){}}
+        $("#linkStatus").textContent="Logged in ✓";
+        enterApp();
+      }else if(r.status==="expired"||r.status==="revoked"||r.status==="consumed"){
+        stopLinkLogin();$("#linkStatus").textContent="This code has expired. Tap Get code again.";
+      }
+    }catch(err){if(session===linkSession){authErr(err.message);}}
+    finally{polling=false;}
+  };
+  linkPollTimer=setInterval(poll,2000);poll();
+};
+
+
 $("#logoutBtn").onclick=()=>{
   token="";me=null;current=null;localStorage.removeItem("rc_token");
-  stopQrLogin();stopScanCamera();closeSheet();
+  stopQrLogin();stopLinkLogin();stopScanCamera();closeSheet();
   clearInterval(pollTimer);clearInterval(callPollTimer);
   $("#app").classList.remove("show");$("#auth").style.display="flex";showAuthForm("loginForm");
 };
 
 async function enterApp(){
-  stopQrLogin();updateInstallBox();
+  stopQrLogin();stopLinkLogin();updateInstallBox();
   $("#auth").style.display="none";$("#app").classList.add("show");
   $("#meLabel").textContent=me?me.name:"";
   $("#adminBtn").classList.toggle("hidden",!(me&&me.isAdmin));
@@ -813,6 +873,10 @@ $("#profileBtn").onclick=()=>{
     '<p class="hint">Scan the QR code on your computer to log in there. You can remove a device any time.</p>'+
     '<p class="securitynote">Only scan QR on your own computer. Never share QR photo.</p>'+
     '<button class="btn alt" id="scanQrProfileBtn">Scan QR code</button>'+
+    '<h4 style="margin:16px 0 6px">Link with phone number</h4>'+
+    '<p class="hint">If the computer shows an 8-letter code, type it here.</p>'+
+    '<input type="text" id="linkApproveCode" placeholder="ABCD-EFGH" autocomplete="one-time-code" style="text-transform:uppercase;letter-spacing:2px">'+
+    '<button class="btn alt" id="linkApproveBtn">Link computer</button>'+
     '<div id="devicesList" style="margin-top:10px">Loading…</div>'+
     '<p class="err" id="devicesErr"></p><p class="okmsg" id="devicesOk"></p>'+
     '<hr style="margin:20px 0;border:0;border-top:1px solid #e9edef"><h3>Change password</h3>'+
@@ -837,6 +901,16 @@ $("#profileBtn").onclick=()=>{
     }catch(e){sheetErr(e.message);}
   };
   $("#scanQrProfileBtn").onclick=openScanQr;
+  $("#linkApproveBtn").onclick=async()=>{
+    const code=$("#linkApproveCode").value.trim();
+    if(!code){$("#devicesErr").textContent="Type the 8-letter code from the computer.";return;}
+    try{
+      await api("/api/chat/link/approve",{method:"POST",body:{code:code,deviceName:thisDeviceName()}});
+      $("#devicesOk").textContent="Computer linked ✓";$("#devicesErr").textContent="";
+      $("#linkApproveCode").value="";
+      loadDevices();
+    }catch(err){$("#devicesErr").textContent=err.message;}
+  };
   loadDevices();
 };
 
