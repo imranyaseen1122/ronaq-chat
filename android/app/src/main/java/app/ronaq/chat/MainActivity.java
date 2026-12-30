@@ -8,6 +8,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,6 +52,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingPermission;
     private boolean firstPageLoaded = false;
+    private boolean cacheRetryDone = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -131,10 +134,24 @@ public class MainActivity extends Activity {
         retry.setOnClickListener(v -> {
             errorView.setVisibility(View.GONE);
             splashView.setVisibility(View.VISIBLE);
+            cacheRetryDone = false;
+            webView.getSettings().setCacheMode(isOnline()
+                    ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
             webView.loadUrl(START_URL);
         });
         layout.addView(retry);
         return layout;
+    }
+
+    private boolean isOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private void setupWebView() {
@@ -148,6 +165,8 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
+        s.setCacheMode(isOnline() ? WebSettings.LOAD_DEFAULT
+                : WebSettings.LOAD_CACHE_ELSE_NETWORK);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -156,7 +175,7 @@ public class MainActivity extends Activity {
         }
         String ua = s.getUserAgentString();
         if (ua == null) ua = "";
-        s.setUserAgentString(ua + " RONAQChatAndroid/2.0");
+        s.setUserAgentString(ua + " RONAQChatAndroid/4.0");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -212,6 +231,14 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         WebResourceError error) {
                 if (request.isForMainFrame()) {
+                    if (firstPageLoaded) return; // keep showing saved app offline
+                    if (!cacheRetryDone) {
+                        // Try the saved app shell (service worker / WebView cache) offline.
+                        cacheRetryDone = true;
+                        view.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+                        view.loadUrl(START_URL);
+                        return;
+                    }
                     splashView.setVisibility(View.GONE);
                     errorView.setVisibility(View.VISIBLE);
                 }
