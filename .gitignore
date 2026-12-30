@@ -7,3 +7,4 @@ android.keystore
 *.keystore
 android/manual-build/deps/
 android/manual-build/out/
+android/manual-build/out-webview/

@@ -1,8 +1,10 @@
-# RONAQ Chat Android (TWA)
-Package: app.ronaq.chat — wraps https://ronaq-deals.vercel.app/chat-app/
-Digital asset links: https://ronaq-deals.vercel.app/.well-known/assetlinks.json
-Build: android/manual-build/build.sh (aapt2+javac+d8+apksigner, no Gradle daemon;
-deps in manual-build/deps, Android 36 android.jar required).
-Signing keystore + passwords live outside the repo (private folder + GitHub secrets
-ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD).
-GitHub Actions workflow file could not be pushed: token lacks `workflow` scope.
+# RONAQ Chat Android (WebView wrapper, v2)
+Package: app.ronaq.chat — native WebView loading https://ronaq-deals.vercel.app/chat-app/
+Replaced the TWA build (v1) on 2026-12-31: TWA did not open on the user's phone
+(needs Chrome + verified asset links). WebView needs neither; no Chrome UI.
+minSdk 21, targetSdk 34, versionCode 2. Same signing key as v1, so it installs
+as an update over v1. User agent carries RONAQChatAndroid so the web app knows
+signup is inside the mobile app.
+Build: android/manual-build/build-webview.sh (aapt2+javac+d8+apksigner, no Gradle,
+no AndroidX deps; android-33 android.jar).
+Signing keystore + passwords live outside the repo (private folder + GitHub secrets).
