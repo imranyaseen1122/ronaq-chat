@@ -122,12 +122,12 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         layout.addView(title);
         TextView msg = new TextView(this);
-        msg.setText("\nInternet is not working.\nPlease check your connection and try again.\n\nانٹرنیٹ نہیں چل رہا، دوبارہ کوشش کریں۔\n");
+        msg.setText("\nInternet is not working.\nPlease check your connection and try again.\n");
         msg.setTextSize(16);
         msg.setGravity(Gravity.CENTER);
         layout.addView(msg);
         Button retry = new Button(this);
-        retry.setText("Try again / دوبارہ کوشش");
+        retry.setText("Try again");
         retry.setOnClickListener(v -> {
             errorView.setVisibility(View.GONE);
             splashView.setVisibility(View.VISIBLE);

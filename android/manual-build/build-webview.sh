@@ -15,7 +15,7 @@ OUT=out-webview; rm -rf "$OUT"; mkdir -p "$OUT/compiled" "$OUT/classes"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest "$ANDROID_DIR/app/src/main/AndroidManifest.xml" \
   --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 2 --version-name 2.0 \
+  --version-code 3 --version-name 3.0 \
   "$OUT/compiled/app.zip"
 
 "$JDK/bin/javac" -encoding UTF-8 -source 11 -target 11 -cp "$ANDROID_JAR" \
