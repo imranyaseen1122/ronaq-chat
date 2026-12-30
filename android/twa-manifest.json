@@ -1,0 +1,50 @@
+{
+  "packageId": "app.ronaq.chat",
+  "host": "ronaq-deals.vercel.app",
+  "name": "RONAQ Chat",
+  "launcherName": "RONAQ Chat",
+  "display": "standalone",
+  "themeColor": "#075E54",
+  "themeColorDark": "#075E54",
+  "navigationColor": "#000000",
+  "navigationColorDark": "#000000",
+  "navigationDividerColor": "#000000",
+  "navigationDividerColorDark": "#000000",
+  "backgroundColor": "#075E54",
+  "enableNotifications": true,
+  "startUrl": "/chat-app/",
+  "iconUrl": "https://ronaq-deals.vercel.app/chat-app/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "android.keystore",
+    "alias": "ronaqchat"
+  },
+  "appVersionName": "1",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://ronaq-deals.vercel.app/chat-app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://ronaq-deals.vercel.app/chat-app/",
+  "minSdkVersion": 24,
+  "orientation": "default",
+  "fingerprints": [
+    {
+      "value": "8C:0E:4B:61:23:FA:90:A5:17:2A:60:F9:36:BE:B0:30:D1:C7:CC:6C:00:FC:9B:A3:F4:CD:EE:2D:A2:32:D4:5A"
+    }
+  ],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "displayOverride": [],
+  "appVersion": "1"
+}
