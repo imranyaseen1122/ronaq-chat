@@ -185,3 +185,9 @@ Rules enforced server-side:
   30 days, or immediately if `CHAT_SECRET` is rotated). Exception:
   QR-login tokens carry a linked-device id, and revoking that device
   (`POST /api/chat/devices/revoke`) rejects its token immediately.
+
+## Account + linked devices rules
+- Account creation ONLY in the installed mobile app (standalone PWA on a phone). Desktop/browser shows Install + QR login + Link with phone number, no signup form. Backend signup requires `X-Ronaq-Client: mobile-app` header (sent only in standalone mobile mode). Honest limit: a web header/UA can be spoofed — this is a product rule, not absolute proof of a phone.
+- Install option shows on public/download/login pages before login; hidden after login and when already installed (standalone).
+- Linked devices, two methods: (1) QR scan from mobile app; (2) Link with phone number — computer shows an 8-character code (XXXX-XXXX, 3-minute expiry, one-time), user types it in mobile app Profile > Linked devices > Link with phone number. Both revocable in Linked Devices.
+- Download page: /download.html with Install + Log in buttons, SEO meta, robots.txt + sitemap.xml for Google indexing (indexing takes days, not instant; not on Google Play — developer account is paid, not done).

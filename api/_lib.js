@@ -178,12 +178,14 @@ const SCHEMA = [
      user_id TEXT REFERENCES chat_users(id) ON DELETE CASCADE,
      device_name TEXT,
      device_id TEXT REFERENCES chat_devices(id) ON DELETE SET NULL,
+     phone TEXT,
      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
      expires_at TIMESTAMPTZ NOT NULL,
      approved_at TIMESTAMPTZ,
      consumed_at TIMESTAMPTZ
    )`,
   `CREATE INDEX IF NOT EXISTS chat_qr_sessions_exp_idx ON chat_qr_sessions (expires_at)`,
+  `ALTER TABLE chat_qr_sessions ADD COLUMN IF NOT EXISTS phone TEXT`,
   `CREATE TABLE IF NOT EXISTS chat_email_queue (
      id TEXT PRIMARY KEY,
      to_email TEXT NOT NULL,

@@ -359,6 +359,68 @@ async function qrApprove(req, me, body) {
   return { status: 200, body: { ok: true, deviceId, device: { id: deviceId, name: deviceName } } };
 }
 
+/* ---- Link with phone number (8-character code, linked-device style) ----
+ * Computer/browser: user types their mobile number, screen shows an
+ * 8-character code (XXXX-XXXX). In the mobile app: Linked devices >
+ * Link with phone number, type the code to approve. One-time, 3-minute
+ * expiry, session revocable from Linked Devices like QR sessions. */
+const LINK_TTL_MS = 3 * 60 * 1000;
+function makeLinkCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  const bytes = crypto.randomBytes(8);
+  for (let i = 0; i < 8; i += 1) out += alphabet[bytes[i] % alphabet.length];
+  return out.slice(0, 4) + '-' + out.slice(4);
+}
+async function linkStart(req, body) {
+  L.rateLimit('link-start:' + L.clientIp(req), 10, 10 * 60 * 1000);
+  const phone = L.cleanPhone(body && body.phone);
+  if (!phone) throw L.httpError(400, 'Mobile number sahi likhein.');
+  const user = (await L.q(
+    'SELECT id FROM chat_users WHERE phone=$1 AND verified=true AND disabled=false',
+    [phone])).rows[0];
+  if (!user) throw L.httpError(404, 'Is number par RONAQ Chat account nahi mila. Pehle mobile app mein account banayein.');
+  const linkId = crypto.randomUUID();
+  const pollSecret = crypto.randomBytes(32).toString('base64url');
+  const code = makeLinkCode();
+  const expiresAt = new Date(Date.now() + LINK_TTL_MS);
+  await L.q(
+    `INSERT INTO chat_qr_sessions
+       (id, poll_secret_hash, approve_code_hash, status, device_name, phone, expires_at)
+     VALUES ($1,$2,$3,'pending',$4,$5,$6)`,
+    [linkId, L.secretHash(pollSecret), L.secretHash(code.replace('-', '')),
+     body && body.deviceName ? cleanDeviceName(body.deviceName) : null,
+     phone, expiresAt.toISOString()]);
+  return { status: 200, body: { ok: true, linkId, pollSecret, code, expiresAt: expiresAt.toISOString() } };
+}
+async function linkApprove(req, me, body) {
+  L.rateLimit('link-approve:' + me.id, 20, 10 * 60 * 1000);
+  const code = String(body.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const generic = () => L.httpError(400, 'Code ghalat hai ya expire ho gaya. Computer par naya code banwayein.');
+  if (code.length !== 8) throw generic();
+  const rows = (await L.q(
+    `SELECT * FROM chat_qr_sessions
+     WHERE phone=$1 AND status='pending' AND expires_at > now()
+     ORDER BY created_at DESC LIMIT 5`, [me.phone])).rows;
+  const row = rows.find((r) => L.secretMatches(code, r.approve_code_hash));
+  if (!row) throw generic();
+  const deviceName = cleanDeviceName(body.deviceName || row.device_name);
+  const deviceId = crypto.randomUUID();
+  await L.q(
+    'INSERT INTO chat_devices (id, user_id, name, last_seen) VALUES ($1,$2,$3,now())',
+    [deviceId, me.id, deviceName]);
+  const approved = (await L.q(
+    `UPDATE chat_qr_sessions
+     SET status='approved', user_id=$1, device_name=$2, device_id=$3, approved_at=now()
+     WHERE id=$4 AND status='pending' AND expires_at > now() RETURNING id`,
+    [me.id, deviceName, deviceId, row.id])).rows[0];
+  if (!approved) {
+    await L.q('DELETE FROM chat_devices WHERE id=$1', [deviceId]).catch(() => {});
+    throw generic();
+  }
+  return { status: 200, body: { ok: true, deviceId, device: { id: deviceId, name: deviceName } } };
+}
+
 async function listDevices(me) {
   const rows = (await L.q(
     `SELECT id, name, created_at, last_seen, revoked FROM chat_devices
@@ -987,6 +1049,14 @@ module.exports = async function handler(req, res) {
     } else if (a === 'qr' && b === 'poll' && segments.length === 2) {
       if (method !== 'GET') throw L.httpError(405, 'Method allowed nahi.');
       result = await qrPoll(req, query);
+    } else if (a === 'link' && b === 'start' && segments.length === 2) {
+      if (method !== 'POST') throw L.httpError(405, 'Method allowed nahi.');
+      result = await linkStart(req, await readBody(req));
+    } else if (a === 'link' && b === 'poll' && segments.length === 2) {
+      if (method !== 'GET') throw L.httpError(405, 'Method allowed nahi.');
+      const q2 = new URLSearchParams(query);
+      if (!q2.get('qrId') && q2.get('linkId')) q2.set('qrId', q2.get('linkId'));
+      result = await qrPoll(req, q2);
     } else {
       const me = await requireUser(req);
       if (a === 'me' && segments.length === 1 && method === 'GET') {
@@ -997,6 +1067,8 @@ module.exports = async function handler(req, res) {
         result = await changePassword(me, await readBody(req));
       } else if (a === 'qr' && b === 'approve' && segments.length === 2 && method === 'POST') {
         result = await qrApprove(req, me, await readBody(req));
+      } else if (a === 'link' && b === 'approve' && segments.length === 2 && method === 'POST') {
+        result = await linkApprove(req, me, await readBody(req));
       } else if (a === 'devices' && segments.length === 1 && method === 'GET') {
         result = await listDevices(me);
       } else if (a === 'devices' && b === 'revoke' && segments.length === 2 && method === 'POST') {
