@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://imranyaseen1122.github.io/ronaq-chat/sitemap.xml
