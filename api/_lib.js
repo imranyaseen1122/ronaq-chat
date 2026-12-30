@@ -11,14 +11,16 @@ const crypto = require('crypto');
 /* ---------------- config helpers ---------------- */
 
 function adminEmail() {
-  return String(process.env.CHAT_ADMIN_EMAIL || '').trim().toLowerCase();
+  // Fallback to the host project's existing ADMIN_EMAIL (same owner) so the
+  // chat can run inside an existing deployment without new env setup.
+  return String(process.env.CHAT_ADMIN_EMAIL || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 }
 function isAdminEmail(email) {
   const a = adminEmail();
   return !!a && String(email || '').trim().toLowerCase() === a;
 }
 function chatSecret() {
-  const s = String(process.env.CHAT_SECRET || '');
+  const s = String(process.env.CHAT_SECRET || process.env.SESSION_SECRET || '');
   if (s.length < 16) {
     const e = new Error('Server auth is not configured (set CHAT_SECRET, at least 16 characters).');
     e.status = 500; e.expose = true;

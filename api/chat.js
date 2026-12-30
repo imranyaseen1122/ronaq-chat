@@ -24,7 +24,7 @@ function send(res, status, obj) {
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Ronaq-Client');
   res.setHeader('Access-Control-Max-Age', '86400');
 }
 
@@ -722,8 +722,9 @@ async function markRead(me, convId) {
  * Visibility rule: my own status always; admin status to everyone
  * (even if the admin's own privacy_status says otherwise); otherwise
  * the poster's privacy_status setting decides: 'everyone' = all users,
- * 'contacts' (default) = only people who saved that person's number
- * (contact row owner=viewer), 'nobody' = only the poster.
+ * 'contacts' (default) = MUTUAL saved numbers only: viewer saved the
+ * poster's number AND poster saved the viewer's number (both sides),
+ * 'nobody' = only the poster.
  */
 const STATUS_VISIBLE = `(
   s.user_id=$1
@@ -731,7 +732,9 @@ const STATUS_VISIBLE = `(
   OR COALESCE(u.privacy_status, 'contacts')='everyone'
   OR (COALESCE(u.privacy_status, 'contacts')='contacts'
       AND EXISTS (SELECT 1 FROM chat_contacts ct
-                  WHERE ct.owner_id=$1 AND ct.contact_id=s.user_id))
+                  WHERE ct.owner_id=$1 AND ct.contact_id=s.user_id)
+      AND EXISTS (SELECT 1 FROM chat_contacts ct2
+                  WHERE ct2.owner_id=s.user_id AND ct2.contact_id=$1))
 )`;
 
 async function listStatus(me) {
@@ -743,11 +746,13 @@ async function listStatus(me) {
      FROM chat_status s JOIN chat_users u ON u.id=s.user_id
      LEFT JOIN chat_status_views v ON v.status_id=s.id
      LEFT JOIN chat_contacts ct ON ct.owner_id=$1 AND ct.contact_id=s.user_id
+     LEFT JOIN chat_contacts ct2 ON ct2.owner_id=s.user_id AND ct2.contact_id=$1
      WHERE s.expires_at > now() AND u.disabled=false AND (
        s.user_id=$1 OR ($2<>'' AND lower(u.email)=$2)
        OR COALESCE(u.privacy_status, 'contacts')='everyone'
-       OR (COALESCE(u.privacy_status, 'contacts')='contacts' AND ct.contact_id IS NOT NULL))
-     GROUP BY s.id, s.user_id, s.text, s.image, s.created_at, s.expires_at, u.name, u.photo, u.phone, u.email, u.privacy_photo, ct.contact_id
+       OR (COALESCE(u.privacy_status, 'contacts')='contacts'
+           AND ct.contact_id IS NOT NULL AND ct2.contact_id IS NOT NULL))
+     GROUP BY s.id, s.user_id, s.text, s.image, s.created_at, s.expires_at, u.name, u.photo, u.phone, u.email, u.privacy_photo, ct.contact_id, ct2.contact_id
      ORDER BY s.created_at DESC LIMIT 200`, [me.id, L.adminEmail()])).rows;
   // Viewers list only for my own statuses.
   const myIds = rows.filter((r) => r.user_id === me.id).map((r) => r.id);
