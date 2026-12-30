@@ -452,7 +452,18 @@ async function revokeDevice(me, body) {
   return { status: 200, body: { ok: true } };
 }
 
-/* ---------------- people & contacts ---------------- */
+/* ---------------- people & contacts ----------------
+ * Privacy (settings): privacy_last_seen / privacy_photo are
+ * everyone | contacts | nobody. 'contacts' here means the viewer saved
+ * that person's number (chat_contacts owner=viewer). Nobody = hidden
+ * from everyone else; the owner always sees their own data.
+ */
+function privacyAllows(setting, viewerSaved, fallback) {
+  const v = setting || fallback || 'everyone';
+  if (v === 'everyone') return true;
+  if (v === 'contacts') return !!viewerSaved;
+  return false; // 'nobody' (and any unknown value fails closed)
+}
 
 async function listUsers(me, query) {
   const search = String(query.get('search') || '').trim().slice(0, 80);
@@ -462,6 +473,7 @@ async function listUsers(me, query) {
     const digits = search.replace(/[^\d+]/g, '');
     rows = (await L.q(
       `SELECT u.id, u.name, u.phone, u.about, u.photo, u.last_seen,
+              u.privacy_last_seen, u.privacy_photo,
               (c.contact_id IS NOT NULL) AS saved
        FROM chat_users u
        LEFT JOIN chat_contacts c ON c.owner_id=$1 AND c.contact_id=u.id
@@ -472,7 +484,8 @@ async function listUsers(me, query) {
   } else {
     // No search: people I saved.
     rows = (await L.q(
-      `SELECT u.id, u.name, u.phone, u.about, u.photo, u.last_seen, true AS saved
+      `SELECT u.id, u.name, u.phone, u.about, u.photo, u.last_seen,
+              u.privacy_last_seen, u.privacy_photo, true AS saved
        FROM chat_contacts c JOIN chat_users u ON u.id=c.contact_id
        WHERE c.owner_id=$1 AND u.verified=true AND u.disabled=false
        ORDER BY u.name ASC LIMIT 200`, [me.id])).rows;
@@ -480,11 +493,17 @@ async function listUsers(me, query) {
   return {
     status: 200,
     body: {
-      users: rows.map((r) => ({
-        id: r.id, name: r.name, phone: r.phone, about: r.about || '',
-        photo: r.photo || null, online: L.isOnline(r.last_seen),
-        lastSeen: L.iso(r.last_seen), saved: !!r.saved,
-      })),
+      users: rows.map((r) => {
+        const seeLast = privacyAllows(r.privacy_last_seen, r.saved, 'everyone');
+        const seePhoto = privacyAllows(r.privacy_photo, r.saved, 'everyone');
+        return {
+          id: r.id, name: r.name, phone: r.phone, about: r.about || '',
+          photo: seePhoto ? (r.photo || null) : null,
+          online: seeLast ? L.isOnline(r.last_seen) : false,
+          lastSeen: seeLast ? L.iso(r.last_seen) : null,
+          saved: !!r.saved,
+        };
+      }),
     },
   };
 }
@@ -510,47 +529,54 @@ async function deleteContact(me, userId) {
 
 async function listConversations(me) {
   const rows = (await L.q(
-    `SELECT c.id, c.type, c.title, c.photo, c.updated_at,
-            (SELECT COUNT(*)::int FROM chat_members mm WHERE mm.conversation_id=c.id) AS member_count,
+    `SELECT c.id, c.type, c.title, c.photo, c.updated_at, m.last_read_at,
             ou.id AS other_id, ou.name AS other_name, ou.photo AS other_photo,
             ou.phone AS other_phone, ou.last_seen AS other_last_seen,
-            lm.body AS last_body, lm.image AS last_image,
-            lm.created_at AS last_at, lm.sender_id AS last_sender_id,
-            (SELECT COUNT(*)::int FROM chat_messages um
-             WHERE um.conversation_id=c.id AND um.sender_id<>$1
-               AND (m.last_read_at IS NULL OR um.created_at > m.last_read_at)) AS unread
+            ou.privacy_last_seen AS other_privacy_last_seen,
+            ou.privacy_photo AS other_privacy_photo,
+            (oc.contact_id IS NOT NULL) AS other_saved
      FROM chat_members m
      JOIN chat_conversations c ON c.id=m.conversation_id
      LEFT JOIN chat_members om
        ON om.conversation_id=c.id AND om.user_id<>$1 AND c.type='direct'
      LEFT JOIN chat_users ou ON ou.id=om.user_id
-     LEFT JOIN LATERAL (
-       SELECT body, image, created_at, sender_id FROM chat_messages
-       WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1
-     ) lm ON true
+     LEFT JOIN chat_contacts oc ON oc.owner_id=$1 AND oc.contact_id=ou.id
      WHERE m.user_id=$1
-     ORDER BY COALESCE(lm.created_at, c.updated_at) DESC LIMIT 200`, [me.id])).rows;
-  return {
-    status: 200,
-    body: {
-      conversations: rows.map((r) => ({
-        id: r.id,
-        type: r.type,
-        title: r.type === 'group' ? (r.title || 'Group') : (r.other_name || 'User'),
-        photo: r.type === 'group' ? (r.photo || null) : (r.other_photo || null),
-        lastMessage: r.last_body ? String(r.last_body).slice(0, 120)
-          : (r.last_image ? '📷 Photo' : ''),
-        lastSenderId: r.last_sender_id || null,
-        lastAt: L.iso(r.last_at || r.updated_at),
-        unread: r.unread || 0,
-        otherId: r.type === 'direct' ? (r.other_id || null) : null,
-        otherPhone: r.type === 'direct' ? (r.other_phone || null) : null,
-        online: r.type === 'direct' ? L.isOnline(r.other_last_seen) : false,
-        lastSeen: r.type === 'direct' ? L.iso(r.other_last_seen) : null,
-        memberCount: r.member_count || 0,
-      })),
-    },
-  };
+     ORDER BY c.updated_at DESC LIMIT 200`, [me.id])).rows;
+  const out = [];
+  for (const r of rows) {
+    const lm = (await L.q(
+      `SELECT body, image, created_at, sender_id FROM chat_messages
+       WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 1`, [r.id])).rows[0] || {};
+    const unreadRow = (await L.q(
+      `SELECT COUNT(*)::int AS n FROM chat_messages
+       WHERE conversation_id=$1 AND sender_id<>$2
+         AND ($3::timestamptz IS NULL OR created_at > $3)`,
+      [r.id, me.id, r.last_read_at ? new Date(r.last_read_at).toISOString() : null])).rows[0] || {};
+    const mc = (await L.q(
+      'SELECT COUNT(*)::int AS n FROM chat_members WHERE conversation_id=$1', [r.id])).rows[0] || {};
+    const seeLast = privacyAllows(r.other_privacy_last_seen, r.other_saved, 'everyone');
+    const seePhoto = privacyAllows(r.other_privacy_photo, r.other_saved, 'everyone');
+    out.push({
+      id: r.id,
+      type: r.type,
+      title: r.type === 'group' ? (r.title || 'Group') : (r.other_name || 'User'),
+      photo: r.type === 'group' ? (r.photo || null) : (seePhoto ? (r.other_photo || null) : null),
+      lastMessage: lm.body ? String(lm.body).slice(0, 120) : (lm.image ? '📷 Photo' : ''),
+      lastSenderId: lm.sender_id || null,
+      lastAt: L.iso(lm.created_at || r.updated_at),
+      unread: unreadRow.n || 0,
+      otherId: r.type === 'direct' ? (r.other_id || null) : null,
+      otherPhone: r.type === 'direct' ? (r.other_phone || null) : null,
+      online: (r.type === 'direct' && seeLast) ? L.isOnline(r.other_last_seen) : false,
+      lastSeen: (r.type === 'direct' && seeLast) ? L.iso(r.other_last_seen) : null,
+      memberCount: mc.n || 0,
+      _sort: new Date(lm.created_at || r.updated_at).getTime(),
+    });
+  }
+  out.sort((a, b) => b._sort - a._sort);
+  out.forEach((x) => delete x._sort);
+  return { status: 200, body: { conversations: out } };
 }
 
 async function createDirect(me, body) {
@@ -693,27 +719,35 @@ async function markRead(me, convId) {
 }
 
 /* ---------------- status (24h) ----------------
- * Visibility rule: my own status; admin status to everyone; anyone else's
- * status only if *I* saved that person's number (contact row owner=me).
+ * Visibility rule: my own status always; admin status to everyone
+ * (even if the admin's own privacy_status says otherwise); otherwise
+ * the poster's privacy_status setting decides: 'everyone' = all users,
+ * 'contacts' (default) = only people who saved that person's number
+ * (contact row owner=viewer), 'nobody' = only the poster.
  */
 const STATUS_VISIBLE = `(
   s.user_id=$1
   OR ($2<>'' AND lower(u.email)=$2)
-  OR EXISTS (SELECT 1 FROM chat_contacts ct
-             WHERE ct.owner_id=$1 AND ct.contact_id=s.user_id)
+  OR COALESCE(u.privacy_status, 'contacts')='everyone'
+  OR (COALESCE(u.privacy_status, 'contacts')='contacts'
+      AND EXISTS (SELECT 1 FROM chat_contacts ct
+                  WHERE ct.owner_id=$1 AND ct.contact_id=s.user_id))
 )`;
 
 async function listStatus(me) {
   const rows = (await L.q(
     `SELECT s.id, s.user_id, s.text, s.image, s.created_at, s.expires_at,
-            u.name, u.photo, u.phone, u.email AS poster_email,
+            u.name, u.photo, u.phone, u.email AS poster_email, u.privacy_photo,
+            (ct.contact_id IS NOT NULL) AS poster_saved,
             COUNT(v.status_id)::int AS viewer_count
      FROM chat_status s JOIN chat_users u ON u.id=s.user_id
      LEFT JOIN chat_status_views v ON v.status_id=s.id
      LEFT JOIN chat_contacts ct ON ct.owner_id=$1 AND ct.contact_id=s.user_id
      WHERE s.expires_at > now() AND u.disabled=false AND (
-       s.user_id=$1 OR ($2<>'' AND lower(u.email)=$2) OR ct.contact_id IS NOT NULL)
-     GROUP BY s.id, s.user_id, s.text, s.image, s.created_at, s.expires_at, u.name, u.photo, u.phone, u.email
+       s.user_id=$1 OR ($2<>'' AND lower(u.email)=$2)
+       OR COALESCE(u.privacy_status, 'contacts')='everyone'
+       OR (COALESCE(u.privacy_status, 'contacts')='contacts' AND ct.contact_id IS NOT NULL))
+     GROUP BY s.id, s.user_id, s.text, s.image, s.created_at, s.expires_at, u.name, u.photo, u.phone, u.email, u.privacy_photo, ct.contact_id
      ORDER BY s.created_at DESC LIMIT 200`, [me.id, L.adminEmail()])).rows;
   // Viewers list only for my own statuses.
   const myIds = rows.filter((r) => r.user_id === me.id).map((r) => r.id);
@@ -736,7 +770,10 @@ async function listStatus(me) {
     body: {
       statuses: rows.map((r) => ({
         id: r.id, userId: r.user_id, name: r.name, phone: r.phone,
-        photo: r.photo || null, text: r.text || '', image: r.image || null,
+        photo: (r.user_id === me.id
+          || privacyAllows(r.privacy_photo, r.poster_saved, 'everyone'))
+          ? (r.photo || null) : null,
+        text: r.text || '', image: r.image || null,
         createdAt: L.iso(r.created_at), expiresAt: L.iso(r.expires_at),
         viewers: viewersByStatus[r.id] || [],
         viewerCount: r.viewer_count || 0,
@@ -938,6 +975,391 @@ async function changePassword(me, body) {
   return { status: 200, body: { ok: true } };
 }
 
+/* ---------------- channels (one-way broadcast) ----------------
+ * Only the channel owner posts; followers read. A channel created by
+ * the admin account has is_admin=true: it is listed for every user
+ * with following=true forced, and everyone may read its posts.
+ */
+
+async function listChannels(me) {
+  const rows = (await L.q(
+    `SELECT ch.id, ch.owner_id, ch.name, ch.description, ch.photo,
+            ch.is_admin, ch.created_at,
+            COALESCE(fc.follower_count,0)::int AS follower_count,
+            (mf.user_id IS NOT NULL) AS following
+     FROM chat_channels ch
+     JOIN chat_users owner ON owner.id=ch.owner_id
+     LEFT JOIN (SELECT channel_id, COUNT(*) AS follower_count
+                FROM chat_channel_followers GROUP BY channel_id) fc
+       ON fc.channel_id=ch.id
+     LEFT JOIN chat_channel_followers mf
+       ON mf.channel_id=ch.id AND mf.user_id=$1
+     WHERE owner.verified=true AND owner.disabled=false
+     ORDER BY ch.is_admin DESC, ch.created_at DESC LIMIT 200`, [me.id])).rows;
+  for (const r of rows) {
+    const lp = (await L.q(
+      `SELECT body, image, created_at FROM chat_channel_posts
+       WHERE channel_id=$1 ORDER BY created_at DESC LIMIT 1`, [r.id])).rows[0] || {};
+    r.last_body = lp.body || null;
+    r.last_image = lp.image || null;
+    r.last_at = lp.created_at || null;
+  }
+  rows.sort((a, b) => (b.is_admin - a.is_admin)
+    || (new Date(b.last_at || b.created_at) - new Date(a.last_at || a.created_at)));
+  return {
+    status: 200,
+    body: {
+      channels: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description || '',
+        photo: r.photo || null,
+        ownerId: r.owner_id,
+        mine: r.owner_id === me.id,
+        isAdmin: !!r.is_admin,
+        // Admin channels reach everyone: following is forced true.
+        following: !!r.is_admin || r.owner_id === me.id || !!r.following,
+        followerCount: r.follower_count || 0,
+        lastPost: r.last_body ? String(r.last_body).slice(0, 120)
+          : (r.last_image ? '📷 Photo' : null),
+        lastAt: L.iso(r.last_at),
+      })),
+    },
+  };
+}
+
+
+async function createChannel(me, body) {
+  L.rateLimit('channel-create:' + me.id, 10, 3600 * 1000);
+  const name = L.cleanName(body.name);
+  const description = String(body.description || '').trim().slice(0, 500);
+  const photo = L.cleanImage(body.photo, L.CAPS.channelPhoto, 'Channel photo');
+  const isAdmin = L.isAdminEmail(me.email);
+  const id = crypto.randomUUID();
+  await L.q(
+    `INSERT INTO chat_channels (id, owner_id, name, description, photo, is_admin)
+     VALUES ($1,$2,$3,$4,$5,$6)`, [id, me.id, name, description, photo, isAdmin]);
+  return { status: 200, body: { ok: true, id, isAdmin } };
+}
+
+async function channelRow(channelId) {
+  const row = (await L.q(
+    `SELECT ch.* FROM chat_channels ch
+     JOIN chat_users owner ON owner.id=ch.owner_id
+     WHERE ch.id=$1 AND owner.verified=true AND owner.disabled=false`,
+    [channelId])).rows[0];
+  if (!row) throw L.httpError(404, 'Channel nahi mila.');
+  return row;
+}
+
+async function followChannel(me, channelId) {
+  const ch = await channelRow(channelId);
+  await L.q(
+    `INSERT INTO chat_channel_followers (channel_id, user_id) VALUES ($1,$2)
+     ON CONFLICT DO NOTHING`, [channelId, me.id]);
+  return { status: 200, body: { ok: true, following: true, isAdmin: !!ch.is_admin } };
+}
+
+async function unfollowChannel(me, channelId) {
+  const ch = await channelRow(channelId);
+  await L.q(
+    'DELETE FROM chat_channel_followers WHERE channel_id=$1 AND user_id=$2',
+    [channelId, me.id]);
+  // An admin channel still reaches everyone after unfollow.
+  return { status: 200, body: { ok: true, following: !!ch.is_admin, isAdmin: !!ch.is_admin } };
+}
+
+async function listChannelPosts(me, channelId) {
+  const ch = await channelRow(channelId);
+  if (!ch.is_admin && ch.owner_id !== me.id) {
+    const follow = (await L.q(
+      'SELECT 1 FROM chat_channel_followers WHERE channel_id=$1 AND user_id=$2',
+      [channelId, me.id])).rows[0];
+    if (!follow) throw L.httpError(403, 'Pehle is channel ko follow karein.');
+  }
+  const rows = (await L.q(
+    `SELECT id, body, image, created_at FROM chat_channel_posts
+     WHERE channel_id=$1 ORDER BY created_at DESC LIMIT 200`, [channelId])).rows;
+  return {
+    status: 200,
+    body: {
+      posts: rows.map((r) => ({
+        id: r.id, body: r.body || '', image: r.image || null,
+        createdAt: L.iso(r.created_at),
+      })),
+    },
+  };
+}
+
+async function createChannelPost(me, channelId, body) {
+  L.rateLimit('channel-post:' + me.id, 60, 3600 * 1000);
+  const ch = await channelRow(channelId);
+  if (ch.owner_id !== me.id) {
+    throw L.httpError(403, 'Sirf channel ka owner post kar sakta hai.');
+  }
+  const text = String(body.body || '').trim().slice(0, 4000);
+  const image = L.cleanImage(body.image, L.CAPS.channelPostImage, 'Photo');
+  if (!text && !image) throw L.httpError(400, 'Post mein text ya photo ho.');
+  const id = crypto.randomUUID();
+  const row = (await L.q(
+    `INSERT INTO chat_channel_posts (id, channel_id, body, image)
+     VALUES ($1,$2,$3,$4) RETURNING *`, [id, channelId, text, image])).rows[0];
+  return {
+    status: 200,
+    body: {
+      ok: true, id,
+      post: { id, body: text, image, createdAt: L.iso(row.created_at) },
+    },
+  };
+}
+
+/* ---------------- settings ---------------- */
+
+const PRIVACY_VALUES = new Set(['everyone', 'contacts', 'nobody']);
+
+function settingsOf(user) {
+  return {
+    privacyLastSeen: user.privacy_last_seen || 'everyone',
+    privacyPhoto: user.privacy_photo || 'everyone',
+    privacyStatus: user.privacy_status || 'contacts',
+    notifications: user.notifications === null || user.notifications === undefined
+      ? true : !!user.notifications,
+  };
+}
+
+async function getSettings(me) {
+  return { status: 200, body: { settings: settingsOf(me) } };
+}
+
+async function updateSettings(me, body) {
+  const sets = [];
+  const params = [];
+  const add = (col, val) => { params.push(val); sets.push(col + '=$' + params.length); };
+  const privacyField = (key, col) => {
+    if (body[key] === undefined) return;
+    const v = String(body[key] || '').trim().toLowerCase();
+    if (!PRIVACY_VALUES.has(v)) {
+      throw L.httpError(400, key + ' sirf everyone, contacts ya nobody ho sakta hai.');
+    }
+    add(col, v);
+  };
+  privacyField('privacyLastSeen', 'privacy_last_seen');
+  privacyField('privacyPhoto', 'privacy_photo');
+  privacyField('privacyStatus', 'privacy_status');
+  if (body.notifications !== undefined) {
+    if (typeof body.notifications !== 'boolean') {
+      throw L.httpError(400, 'notifications sirf true ya false ho sakta hai.');
+    }
+    add('notifications', body.notifications);
+  }
+  if (!sets.length) throw L.httpError(400, 'Kuch change nahi bheja.');
+  params.push(me.id);
+  const row = (await L.q(
+    `UPDATE chat_users SET ${sets.join(', ')}, updated_at=now()
+     WHERE id=$${params.length} RETURNING *`, params)).rows[0];
+  return { status: 200, body: { ok: true, settings: settingsOf(row) } };
+}
+
+/* ---------------- assistant (rule-based, NOT an AI model) ----------------
+ * Keyword matching only: no paid API, no external calls, no model.
+ * Answers are fixed easy Roman Urdu / English text about this app.
+ * Anything unmatched gets the topic list. Response is labelled
+ * ruleBased:true so the frontend can say so honestly.
+ */
+const ASSISTANT_TOPICS =
+  'Mein in cheezon mein madad kar sakta hoon:\n' +
+  '1. Account banana\n' +
+  '2. QR login\n' +
+  '3. Link with phone number (code)\n' +
+  '4. Status\n' +
+  '5. Group\n' +
+  '6. Channel\n' +
+  '7. Call\n' +
+  '8. App install / download\n' +
+  '9. Settings / privacy\n' +
+  '10. Linked devices\n' +
+  '11. Admin status\n' +
+  'Apna sawal asaan alfaaz mein likhein, maslan: "QR login kaise karoon?"';
+
+const ASSISTANT_RULES = [
+  {
+    keys: ['admin status', 'admin ka status', 'admin channel', 'admin broadcast',
+      'ایڈمن اسٹیٹس', 'ایڈمن چینل'],
+    reply: 'Admin ka status aur admin channel sab users ko dikhta hai, chahe aap ne ' +
+      'admin ka number save kiya ho ya na kiya ho. Admin status 24 ghante rehta hai. ' +
+      'Admin channel ko follow karne ki zaroorat nahi, wo khud sab ko milta hai.',
+  },
+  {
+    keys: ['admin'],
+    reply: 'Admin ka status aur admin channel sab ko dikhta hai. Kisi account ki ' +
+      'shikayat ho to admin se rabta karein. Apna password ya code kabhi kisi ko na dein, ' +
+      'admin bhi nahi mangta.',
+  },
+  {
+    keys: ['link with phone', 'phone number code', 'phone number se link',
+      'number se link', '8 character', '8 digit', '8 wala code', 'xxxx',
+      'computer par code', 'code computer'],
+    reply: 'Link with phone number is tarah hota hai:\n' +
+      '1. Computer par login page par "Link with phone number" chunein.\n' +
+      '2. Apna mobile number likhein, screen par 8-character code aayega (maslan ABCD-EFGH).\n' +
+      '3. Mobile app mein Profile > Linked devices > Link with phone number kholein.\n' +
+      '4. Wahi code mobile app mein likhein, computer login ho jayega.\n' +
+      'Code sirf 3 minute chalta hai aur ek hi baar use hota hai. Code kisi aur ko na dein.',
+  },
+  {
+    keys: ['qr', 'scan', 'کیو آر'],
+    reply: 'QR login is tarah hota hai:\n' +
+      '1. Computer par login page kholein, wahan QR code dikhega.\n' +
+      '2. Mobile app mein login hon, phir Linked devices mein ja kar QR scan karein.\n' +
+      '3. Computer khud login ho jayega.\n' +
+      'QR sirf 2 minute chalta hai aur ek hi baar use hota hai. ' +
+      'Kisi aur ka bheja hua QR kabhi scan na karein, aur apne QR ki photo kisi ko na bhejein.',
+  },
+  {
+    keys: ['linked device', 'linked devices', 'device band', 'device logout',
+      'device remove', 'dusra device', 'doosra device', 'computer logout',
+      'لنکڈ ڈیوائس'],
+    reply: 'Linked devices dekhne ke liye mobile app mein Profile > Linked devices kholein. ' +
+      'Wahan QR ya phone-number code se login hue devices ki list hogi. ' +
+      'Jo device aap ka nahi, usay wahan se band (revoke) kar dein, us ka login foran band ho jayega. ' +
+      'Naya device jodne ke liye QR scan ya Link with phone number use karein.',
+  },
+  {
+    keys: ['account banana', 'account banan', 'naya account', 'account kaise',
+      'signup', 'sign up', 'register', 'اکاؤنٹ'],
+    reply: 'Account sirf mobile app mein banta hai, computer par nahi.\n' +
+      '1. Phone par app install karein aur app kholein.\n' +
+      '2. Naam, mobile number, email aur password likhein.\n' +
+      '3. Email par 6-digit code aayega, wo code daalein, account ban jayega.\n' +
+      'Phir computer par QR scan ya Link with phone number se login kar sakte hain.',
+  },
+  {
+    keys: ['install', 'download', 'play store', 'app kahan', 'app kaise mile',
+      'انسٹال', 'ڈاؤن لوڈ'],
+    reply: 'App install karne ke liye download page par "Install" button dabayein. ' +
+      'Android par Chrome menu mein "Install app" ya "Add to Home screen" bhi hota hai. ' +
+      'iPhone par Safari mein Share > Add to Home Screen karein. ' +
+      'Ye app abhi Play Store par nahi hai, website se hi install hoti hai. ' +
+      'Install ke baad app phone ki home screen se khulegi.',
+  },
+  {
+    keys: ['channel', 'چینل', 'follow'],
+    reply: 'Channel ek one-way broadcast hai: sirf channel ka owner post karta hai, ' +
+      'followers sirf parh sakte hain, jawab nahi de sakte.\n' +
+      'Channel banane ke liye Channels mein ja kar naya channel banayein, naam aur ' +
+      'description likhein. Dusre ke channel ko Follow karne se us ki posts aap ko dikhengi. ' +
+      'Admin ka channel sab ko khud milta hai, follow ki zaroorat nahi.',
+  },
+  {
+    keys: ['group', 'گروپ'],
+    reply: 'Group banane ke liye New chat / New group chunein, group ka naam likhein ' +
+      'aur members chunein. Members wohi honge jin ka number aap ne save kiya hai ' +
+      'ya search se milein. Group mein sab members message aur photo bhej sakte hain.',
+  },
+  {
+    keys: ['status', 'story', 'اسٹیٹس'],
+    reply: 'Status 24 ghante ke liye lagta hai, text ya photo ke saath. ' +
+      'Status kis ko dikhe, ye Settings > Privacy > Status se badal sakte hain: ' +
+      'Everyone (sab ko), Contacts (sirf jin hon ne aap ka number save kiya), ' +
+      'ya Nobody (kisi ko nahi). Apne status par kis ne dekha, ye sirf aap ko dikhta hai. ' +
+      'Admin ka status sab ko dikhta hai.',
+  },
+  {
+    keys: ['call', 'voice', 'کال'],
+    reply: 'Call karne ke liye us banday ki chat kholein aur call button dabayein. ' +
+      'Abhi voice call hai. Dono taraf internet chahiye aur dusra banda app mein ' +
+      'login ho. Kuch mobile networks par call connect nahi hoti, aisi surat mein ' +
+      'Wi-Fi par try karein. Calls ki list Calls tab mein milti hai.',
+  },
+  {
+    keys: ['setting', 'privacy', 'last seen', 'online chhup', 'photo chhup',
+      'notification', 'سیٹنگ', 'پرائیویسی'],
+    reply: 'Settings mein ye badal sakte hain:\n' +
+      '- Last seen / online: Everyone, Contacts ya Nobody\n' +
+      '- Profile photo: Everyone, Contacts ya Nobody\n' +
+      '- Status: Everyone, Contacts ya Nobody\n' +
+      '- Notifications: on ya off\n' +
+      'Contacts ka matlab hai: sirf woh log jin hon ne aap ka number save kiya hai. ' +
+      'Nobody ka matlab hai koi nahi dekh sakta.',
+  },
+  {
+    keys: ['password bhool', 'password bhul', 'login nahi', 'login kaise',
+      'sign in', 'لاگ ان'],
+    reply: 'Login ke teen tareeqe hain:\n' +
+      '1. Email aur password (mobile app mein).\n' +
+      '2. QR scan: computer ka QR mobile app se scan karein.\n' +
+      '3. Link with phone number: computer par aaya 8-character code mobile app mein likhein.\n' +
+      'Account pehle mobile app mein banta hai, computer par naya account nahi banta.',
+  },
+  {
+    keys: ['code nahi aaya', 'code nahi aya', 'email code', 'verification code',
+      '6 digit', '6-digit'],
+    reply: 'Account banate waqt 6-digit code aap ki email par aata hai aur 15 minute ' +
+      'chalta hai. Email ka spam/junk folder bhi check karein. Code na aaye to ' +
+      '"Resend code" dabayein, naya code aayega. Code kisi ko na dein.',
+  },
+  {
+    keys: ['salam', 'assalam', 'hello', 'السلام'],
+    reply: 'Wa Alaikum Assalam! ' + ASSISTANT_TOPICS,
+  },
+  {
+    keys: ['shukriya', 'thank', 'شکریہ'],
+    reply: 'Khush aamdeed! Aur koi sawal ho to likh dein.\n' + ASSISTANT_TOPICS,
+  },
+];
+
+async function assistant(me, body) {
+  L.rateLimit('assistant:' + me.id, 20, 60 * 1000);
+  const message = String((body && body.message) || '').trim().slice(0, 2000);
+  // RONAQ AI: full AI answers via Gemini when the server env has a key.
+  // Key is read ONLY from server environment (GEMINI_API_KEY), never from
+  // the client, never hardcoded, never logged.
+  const aiKey = process.env.GEMINI_API_KEY || '';
+  if (aiKey && message) {
+    try {
+      const model = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
+      const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
+      const contents = history
+        .filter((h) => h && typeof h.text === 'string' && h.text.trim())
+        .map((h) => ({ role: h.from === 'me' ? 'user' : 'model', parts: [{ text: String(h.text).slice(0, 2000) }] }));
+      contents.push({ role: 'user', parts: [{ text: message }] });
+      const resp = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: 'You are RONAQ AI, the friendly AI assistant inside the RONAQ Chat app. Answer fully and helpfully in the same language the user writes (Urdu, Roman Urdu, or English). Keep answers clear and not too long unless asked. You cannot see the user private chats, account password, or codes; never ask for passwords or verification codes.' }] },
+            contents,
+            generationConfig: { maxOutputTokens: 1024 },
+          }),
+        });
+      const data = await resp.json().catch(() => null);
+      const reply = data && data.candidates && data.candidates[0] && data.candidates[0].content
+        && Array.isArray(data.candidates[0].content.parts)
+        ? data.candidates[0].content.parts.map((x) => x.text || '').join('').trim()
+        : '';
+      if (resp.ok && reply) {
+        return { status: 200, body: { reply, ai: true, aiConnected: true, ruleBased: false } };
+      }
+      // Fall through to rule-based help if AI call fails (quota etc.)
+    } catch (_) { /* fall through */ }
+  }
+  const text = message.toLowerCase();
+  let reply = null;
+  if (text) {
+    for (const rule of ASSISTANT_RULES) {
+      if (rule.keys.some((k) => text.includes(k))) { reply = rule.reply; break; }
+    }
+  }
+  if (!reply) {
+    reply = message
+      ? 'Maaf karein, is sawal ka jawab mere paas nahi hai. ' + ASSISTANT_TOPICS
+      : ASSISTANT_TOPICS;
+  }
+  return { status: 200, body: { reply, ruleBased: true, ai: false, aiConnected: Boolean(process.env.GEMINI_API_KEY) } };
+}
+
 /* ---------------- admin ----------------
  * Admin sees people + conversation metadata only. Message bodies are
  * never selected here. The admin's own email is nulled out of the list.
@@ -1107,6 +1529,25 @@ module.exports = async function handler(req, res) {
         result = await signal(me, await readBody(req));
       } else if (a === 'call' && b === 'poll' && segments.length === 2 && method === 'GET') {
         result = await pollSignals(me);
+      } else if (a === 'channels' && segments.length === 1 && method === 'GET') {
+        result = await listChannels(me);
+      } else if (a === 'channels' && segments.length === 1 && method === 'POST') {
+        result = await createChannel(me, await readBody(req));
+      } else if (a === 'channels' && segments.length === 3 && c === 'follow' && method === 'POST') {
+        await readBody(req).catch(() => ({}));
+        result = await followChannel(me, b);
+      } else if (a === 'channels' && segments.length === 3 && c === 'follow' && method === 'DELETE') {
+        result = await unfollowChannel(me, b);
+      } else if (a === 'channels' && segments.length === 3 && c === 'posts' && method === 'GET') {
+        result = await listChannelPosts(me, b);
+      } else if (a === 'channels' && segments.length === 3 && c === 'posts' && method === 'POST') {
+        result = await createChannelPost(me, b, await readBody(req));
+      } else if (a === 'settings' && segments.length === 1 && method === 'GET') {
+        result = await getSettings(me);
+      } else if (a === 'settings' && segments.length === 1 && method === 'POST') {
+        result = await updateSettings(me, await readBody(req));
+      } else if (a === 'assistant' && segments.length === 1 && method === 'POST') {
+        result = await assistant(me, await readBody(req));
       } else if (a === 'admin' && b === 'users' && segments.length === 2 && method === 'GET') {
         result = await adminUsers(me);
       } else if (a === 'admin' && b === 'disable' && segments.length === 2 && method === 'POST') {

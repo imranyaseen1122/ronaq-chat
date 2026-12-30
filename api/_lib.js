@@ -186,6 +186,38 @@ const SCHEMA = [
    )`,
   `CREATE INDEX IF NOT EXISTS chat_qr_sessions_exp_idx ON chat_qr_sessions (expires_at)`,
   `ALTER TABLE chat_qr_sessions ADD COLUMN IF NOT EXISTS phone TEXT`,
+  // Settings / privacy columns (added to existing installs too).
+  `ALTER TABLE chat_users ADD COLUMN IF NOT EXISTS privacy_last_seen TEXT DEFAULT 'everyone'`,
+  `ALTER TABLE chat_users ADD COLUMN IF NOT EXISTS privacy_photo TEXT DEFAULT 'everyone'`,
+  `ALTER TABLE chat_users ADD COLUMN IF NOT EXISTS privacy_status TEXT DEFAULT 'contacts'`,
+  `ALTER TABLE chat_users ADD COLUMN IF NOT EXISTS notifications BOOLEAN DEFAULT true`,
+  // Channels: one-way broadcast. Only the owner posts; followers read.
+  // is_admin channels (created by the admin account) reach everyone.
+  `CREATE TABLE IF NOT EXISTS chat_channels (
+     id TEXT PRIMARY KEY,
+     owner_id TEXT NOT NULL REFERENCES chat_users(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     description TEXT NOT NULL DEFAULT '',
+     photo TEXT,
+     is_admin BOOLEAN NOT NULL DEFAULT false,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS chat_channels_owner_idx ON chat_channels (owner_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS chat_channel_followers (
+     channel_id TEXT NOT NULL REFERENCES chat_channels(id) ON DELETE CASCADE,
+     user_id TEXT NOT NULL REFERENCES chat_users(id) ON DELETE CASCADE,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (channel_id, user_id)
+   )`,
+  `CREATE INDEX IF NOT EXISTS chat_channel_followers_user_idx ON chat_channel_followers (user_id)`,
+  `CREATE TABLE IF NOT EXISTS chat_channel_posts (
+     id TEXT PRIMARY KEY,
+     channel_id TEXT NOT NULL REFERENCES chat_channels(id) ON DELETE CASCADE,
+     body TEXT NOT NULL DEFAULT '',
+     image TEXT,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS chat_channel_posts_channel_idx ON chat_channel_posts (channel_id, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS chat_email_queue (
      id TEXT PRIMARY KEY,
      to_email TEXT NOT NULL,
@@ -399,6 +431,8 @@ const CAPS = {
   messageImage: 1400000,  // ~1 MB binary
   statusImage: 1400000,
   groupPhoto: 700000,
+  channelPhoto: 700000,
+  channelPostImage: 1400000,
 };
 
 /* ---------------- rate limiting (in-memory, per instance) ----------------
