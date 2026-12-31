@@ -15,6 +15,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -78,6 +80,7 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         setupWebView();
+        registerPredictiveBack();
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
@@ -397,13 +400,40 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    /* Back (button AND swipe gesture) goes through web history first:
+       the web app pushes one history entry per screen, so back returns
+       to the previous in-app screen. Only with no web history left
+       (chat list) does back close the app. */
+    private boolean handleBack() {
         if (errorView.getVisibility() == View.VISIBLE) {
-            super.onBackPressed();
+            return false;
         } else if (webView.canGoBack()) {
             webView.goBack();
-        } else {
+            return true;
+        }
+        return false;
+    }
+
+    /* Android 13+ predictive back gesture does not call onBackPressed();
+       register the callback so swipe-back also uses web history. */
+    private void registerPredictiveBack() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            if (!handleBack()) {
+                                finish();
+                            }
+                        }
+                    });
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (!handleBack()) {
             super.onBackPressed();
         }
     }
